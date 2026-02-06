@@ -5,6 +5,7 @@ import json
 import os
 import traceback
 import uuid
+from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any, List, Literal, Optional, Tuple, Union
 
@@ -29,10 +30,24 @@ from .prompt_utils import apply_chat_template
 from .utils import load
 from .version import __version__
 
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """
+    Load model to cache on startup and clear cache on shutdown.
+    """
+    model_path = getattr(app.state, "model", DEFAULT_MODEL_PATH)
+    adapter_path = getattr(app.state, "adapter_path", None)
+    get_cached_model(model_path, adapter_path)
+    yield
+    unload_model_sync()
+
+
 app = FastAPI(
     title="MLX-VLM Inference API",
     description="API for using Vision Language Models (VLMs) and Omni Models (Vision, Audio and Video support) with MLX.",
     version=__version__,
+    lifespan=lifespan,
 )
 
 MAX_IMAGES = 10  # Maximum number of images to process at once
@@ -1079,6 +1094,16 @@ async def unload_model_endpoint():
 def main():
     parser = argparse.ArgumentParser(description="MLX VLM Http Server.")
     parser.add_argument(
+        "--model",
+        type=str,
+        help="The path to the MLX model weights, tokenizer, and config",
+    )
+    parser.add_argument(
+        "--adapter-path",
+        type=str,
+        help="Optional path for the trained adapter weights and config.",
+    )
+    parser.add_argument(
         "--host",
         type=str,
         default="0.0.0.0",
@@ -1096,11 +1121,13 @@ def main():
         help="Trust remote code when loading models from Hugging Face Hub.",
     )
     args = parser.parse_args()
+    app.state.model = args.model
+    app.state.adapter_path = args.adapter_path
     if args.trust_remote_code:
         os.environ["MLX_TRUST_REMOTE_CODE"] = "true"
     uvicorn.run(
-        "mlx_vlm.server:app", host=args.host, port=args.port, workers=1, reload=True
-    )  # reload=True for development to automatically restart on code changes.
+        app, host=args.host, port=args.port, workers=1, reload=False
+    )
 
 
 if __name__ == "__main__":
